@@ -216,3 +216,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+*.pt
+models/labels_uav.txt
+models/model_converter.py
+models/model_converter.sh
