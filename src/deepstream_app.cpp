@@ -3,12 +3,73 @@
 #include <glib.h>
 #include <iostream>
 
+static gboolean busCallback(GstBus *bus, GstMessage *msg, gpointer data) {
+    auto *loop = static_cast<GMainLoop *>(data);
+    switch (GST_MESSAGE_TYPE(msg)) {
+        case GST_MESSAGE_EOS:
+            std::cout<<"[Tracking App] End-of-Stream (EOS) Reached."<<std::endl;
+            g_main_loop_quit(loop);
+            break;
+        case GST_MESSAGE_ERROR:
+            GError *err;
+            gst_message_parse_error(msg, &err, nullptr);
+            g_printerr("[Tracking App] Error in %s : %s\n", GST_OBJECT_NAME(msg->src) ,err->message);
+            std::cerr<<"[Tracking App] "<<std::endl;
+            g_clear_error(&err);
+            g_main_loop_quit(loop);
+            break;
+        default:
+            break;
+    }
+
+    return TRUE;
+}
+
+static void padAddedCallback(GstElement *elm, GstPad *newPad, gpointer data) {
+
+    //elm nin source padini çek
+    GstPadLinkReturn ret;
+    GstCaps *newCap = gst_pad_get_current_caps(newPad);
+    const gchar *capType = gst_structure_get_name(gst_caps_get_structure(newCap, 0));
+
+    if (!g_str_has_prefix(capType, "video")) {
+        std::cout<<"[Tracking App] This pad is not a video cap, passing..."<<std::endl;
+        gst_caps_unref(newCap);
+        return;
+    }
+    gst_caps_unref(newCap);
+
+    //decQ nin sink ini çek
+    auto *q = static_cast<GstElement *>(data);
+    GstPad *sinkPad = gst_element_get_static_pad(q, "sink");
+
+    if (!sinkPad) {
+        std::cerr<<"[Tracking App] The sink pad has not found, please try it again later."<<std::endl;
+        return;
+    }
+
+
+    //birbirine linkage et
+    if (gst_pad_is_linked(sinkPad)) {
+        std::cout<<"[Tracking App] The pad is already linked, passing..."<<std::endl;
+        gst_object_unref(sinkPad);
+        return;
+    }
+
+    if (gst_pad_link(newPad, sinkPad) != GST_PAD_LINK_OK) {
+        std::cerr<<"[Tracking App] Pads could not be linked, please try again later."<<std::endl;
+        gst_object_unref(sinkPad);
+        return;
+    } else std::cout<<"[Tracking App] Pads linked each other successfully."<<std::endl;
+
+    gst_object_unref(sinkPad);
+}
 
 int main(int argc, char *argv[]) {
     gst_init(&argc, &argv);
     if (argc < 2)
     {
-        std::cerr << "Kullanım: " << argv[0] << " <video dosyası>" << std::endl;
+        std::cerr << "[Tracking App] Kullanım: " << argv[0] << " <video dosyası>" << std::endl;
         return -1;
     }
     const std::string inputPath = argv[1];
@@ -16,40 +77,67 @@ int main(int argc, char *argv[]) {
     GMainLoop *loop = g_main_loop_new(nullptr, FALSE);
     GstElement *pipeline = gst_pipeline_new ("deepstream-pipeline");
 
-    GstElement *source = gst_element_factory_make ("filesrc", "source");
-    g_object_set(G_OBJECT(source), "uri", inputPath.c_str(), nullptr);
+    GstElement *source = gst_element_factory_make ("filesrc", "file-source");
     GstElement *decoder = gst_element_factory_make("decodebin", "decoder");
     GstElement *decQ = gst_element_factory_make ("queue", "dec_q");
-    GstElement *streammux = gst_element_factory_make("nvstreammux","streammux");
+    GstElement *streammux = gst_element_factory_make("nvstreammux","stream-muxer");
+    GstElement *pgie = gst_element_factory_make("nvinfer", "pgie");
+    GstElement *osd = gst_element_factory_make("nvdsosd","osd");
+    GstElement *osdQ = gst_element_factory_make("queue","osd_q");
+    GstElement *sink = gst_element_factory_make("nveglglessink","video-renderer");
+
+    if (!pipeline || !source || !decoder || !decQ || !streammux || !pgie || !osd || !osdQ || !sink) {
+        std::cerr << "[Tracking App] Pipeline or elements could not be created."<< std::endl;
+    }
+
+    g_object_set(G_OBJECT(source), "location", inputPath.c_str(), nullptr);
     g_object_set(G_OBJECT(streammux),
         "width", 1920,
         "height", 1080,
         "batch-size", 1,
         "batched-push-timeout", 40000,
-        nullptr);
-    GstElement *pgie = gst_element_factory_make("nvinfer", "pgie");
+    nullptr);
     g_object_set(G_OBJECT(pgie), "config_file_path","../configs/config_infer_primary_yolo11.txt",nullptr);
-    GstElement *osd = gst_element_factory_make("nvosd","osd");
-    GstElement *osdQ = gst_element_factory_make("queue","osd_q");
-    GstElement *sink = gst_element_factory_make("nveglglessink","sink");
     g_object_set(G_OBJECT(sink), "sync", FALSE, "qos", FALSE, nullptr);
 
-    if (!pipeline || !source || !decoder || !decQ || !streammux || !pgie || !osd || !osdQ || !sink) {
-        std::cerr << "Pipeline or elements could not be created."<< std::endl;
-    }
 
-    // TODO: buraya hata izleyici eklenecek bus msg callback vs
+    GstBus *bus = gst_element_get_bus(pipeline);
+    gst_bus_add_watch(bus, busCallback, loop);
+    gst_object_unref(bus);
 
     gst_bin_add_many(GST_BIN(pipeline), source, decoder, decQ, streammux, pgie, osd, osdQ, sink, nullptr);
-    // TODO: pad-added ekle decQ için
+
+    g_signal_connect(decoder, "pad-added", G_CALLBACK(padAddedCallback), decQ);
     if (!gst_element_link(source, decoder)) {
-        std::cerr<<"Linkage error source --> decoder."<<std::endl;
+        std::cerr<<"[Tracking App] Linkage error source --> decoder."<<std::endl;
         gst_object_unref(pipeline);
         return -1;
     }
 
+    GstPad *decQSrc = gst_element_get_static_pad(decQ, "src");
+    GstPad *muxSink = gst_element_request_pad_simple(streammux, "sink_0");
+
+    if (!decQSrc || !muxSink) {
+        std::cerr<<"[Tracking App] decoderQueue or nvstreammux could not be created."<<std::endl;
+        gst_object_unref(decQSrc);
+        gst_object_unref(muxSink);
+        gst_object_unref(pipeline);
+        return -1;
+    }
+
+    if (gst_pad_link(decQSrc, muxSink) != GST_PAD_LINK_OK) {
+        std::cerr<<"[Tracking App] decoderQueue --> streammux linkage failed."<<std::endl;
+        gst_object_unref(decQSrc);
+        gst_object_unref(muxSink);
+        gst_object_unref(pipeline);
+        return -1;
+    }
+
+    gst_object_unref(decQSrc);
+    gst_object_unref(muxSink);
+
     if (!gst_element_link_many(streammux, pgie, osd, osdQ, sink, nullptr)) {
-        std::cerr<<"Linkage error nvstreammux --> nvinfer --> nvosd --> queue --> nveglglessink."<<std::endl;
+        std::cerr<<"[Tracking App] Linkage error nvstreammux --> nvinfer --> nvosd --> queue --> nveglglessink."<<std::endl;
         gst_object_unref(pipeline);
         return -1;
     }

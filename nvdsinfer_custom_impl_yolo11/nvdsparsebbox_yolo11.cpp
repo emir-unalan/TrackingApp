@@ -1,133 +1,86 @@
-/*
- * NvDsInferParseCustomYolo11
- * -----------------------------------------------------------------------
- * Bu dosyanın amacı: JetsonApp/postprocess.cu içinde GPU kernel'i olarak
- * yazdığın decode + NMS mantığının, DeepStream'in nvinfer element'inin
- * anlayacağı bir CPU fonksiyonu haline getirilmiş hali.
- *
- * ÖNEMLİ FARK: Burası bir CUDA kernel'i DEĞİL. nvinfer, TensorRT engine'i
- * çalıştırıp ham çıktı tensor'ünü GPU->CPU kopyaladıktan SONRA bu
- * fonksiyonu tek seferde, düz C++ olarak çağırıyor. Yani senin
- * preprocess.cu/postprocess.cu'daki paralellik burada yok — ama tek
- * kare için CPU'da NMS zaten çok pahalı değil.
- *
- * DeepStream bu dosyayı derleyip .so haline getirdikten sonra, config
- * dosyasındaki custom-lib-path ile dlopen edip, parse-bbox-func-name ile
- * belirtilen bu fonksiyonu (aşağıdaki CHECK_CUSTOM_PARSE_FUNC_PROTOTYPE
- * makrosu sayesinde) sembol adına göre bulup çağırıyor.
- * -----------------------------------------------------------------------
- */
+
 
 #include <algorithm>
 #include <vector>
-#include <cstring>
+#include <iostream>
 #include "nvdsinfer_custom_impl.h"
 
-static const int NUM_CLASSES = 80;          // TODO: toplam class sayısı
-static const float CONF_THRESHOLD = 0.65f; // TODO: conf min value
-static const float NMS_IOU_THRESHOLD = 0.5f;
-
-struct RawDetection
-{
-    float x, y, w, h;
-    float conf;
-    int classId;
-};
-
-
-static float computeIoU(const NvDsInferParseObjectInfo &a, const NvDsInferParseObjectInfo &b)
-{
-    float x1 = std::max(a.left, b.left);
-    float y1 = std::max(a.top, b.top);
-    float x2 = std::min(a.left + a.width, b.left + b.width);
-    float y2 = std::min(a.top + a.height, b.top + b.height);
-
-    float interW = std::max(0.0f, x2 - x1);
-    float interH = std::max(0.0f, y2 - y1);
-    float interArea = interW * interH;
-
-    float unionArea = a.width * a.height + b.width * b.height - interArea;
-    if (unionArea <= 0.0f)
-        return 0.0f;
-    return interArea / unionArea;
-}
-
-// Çok basit bir NMS — postprocess.cu'daki mantığın CPU karşılığı.
-static void applyNMS(std::vector<NvDsInferParseObjectInfo> &detections)
-{
-    std::sort(detections.begin(), detections.end(),
-              [](const NvDsInferParseObjectInfo &a, const NvDsInferParseObjectInfo &b)
-              { return a.detectionConfidence > b.detectionConfidence; });
-
-    std::vector<NvDsInferParseObjectInfo> kept;
-    std::vector<bool> suppressed(detections.size(), false);
-
-    for (size_t i = 0; i < detections.size(); ++i)
-    {
-        if (suppressed[i])
-            continue;
-        kept.push_back(detections[i]);
-        for (size_t j = i + 1; j < detections.size(); ++j)
-        {
-            if (suppressed[j])
-                continue;
-            if (detections[i].classId != detections[j].classId)
-                continue;
-            if (computeIoU(detections[i], detections[j]) > NMS_IOU_THRESHOLD)
-                suppressed[j] = true;
-        }
-    }
-    detections = kept;
-}
-
-/*
- * Ana parser fonksiyonu.
- *
- * outputLayersInfo: TensorRT engine'inin ham çıktı katman(lar)ı — YOLO11
- *   tek çıktı katmanı verir, genelde şekli [1, num_attrs, num_anchors]
- *   veya [1, num_anchors, num_attrs] olur (ONNX export ayarına bağlı —
- *   inference.cpp'de bunu nasıl okuduğuna bak, burada AYNI düzeni
- *   kullanmalısın, yoksa kutular tamamen anlamsız çıkar).
- * networkInfo: input genişlik/yükseklik (config'teki infer-dims ile aynı).
- * detectionParams: config'teki [class-attrs-all] eşikleri buraya gelir.
- * objectList: senin dolduracağın, sonuçta nvdsosd'nin çizeceği kutular.
- */
-extern "C" bool NvDsInferParseCustomYolo11(
+extern "C" bool NvDsInferParseCustomYolo(
     std::vector<NvDsInferLayerInfo> const &outputLayersInfo,
     NvDsInferNetworkInfo const &networkInfo,
     NvDsInferParseDetectionParams const &detectionParams,
     std::vector<NvDsInferParseObjectInfo> &objectList)
 {
-    if (outputLayersInfo.empty()) return false;
-
+    if (outputLayersInfo.empty()) {
+        std::cerr << "[NvDsInferParseCustomYolo] Çıktı katmanı bulunamadı." << std::endl;
+        return false;
+    }
 
     const NvDsInferLayerInfo &output = outputLayersInfo[0];
     const float *rawOutput = reinterpret_cast<const float *>(output.buffer);
+    const NvDsInferDims &dims = output.inferDims;
 
-    // TODO: Burayı postprocess.cu'daki tensor düzeninle birebir eşleştir.
-    // Örnek (YOLO11 tipik ONNX export'u): [1, 4+num_classes, num_anchors]
-    // Aşağıdaki değerleri kendi engine'inin gerçek output.dims'inden al —
-    // debug için ilk çalıştırmada bu boyutları stderr'e yazdırıp kontrol et.
-    const int numAttrs = 4 + NUM_CLASSES; // TODO: doğrula
-    const int numAnchors = output.inferDims.numElements / numAttrs; // TODO: doğrula
+    const int numClasses = static_cast<int>(detectionParams.numClassesConfigured);
+
+    int attrAxis = -1;
+    int numAttrs = -1;
+    bool hasObjectness = false;
+
+    for (unsigned int axis = 0; axis < dims.numDims; ++axis) {
+        const int size = dims.d[axis];
+        if (size == numClasses + 4) {
+            attrAxis = static_cast<int>(axis);
+            numAttrs = size;
+            hasObjectness = false;
+            break;
+        }
+        if (size == numClasses + 5) {
+            attrAxis = static_cast<int>(axis);
+            numAttrs = size;
+            hasObjectness = true;
+            break;
+        }
+    }
+
+    if (attrAxis == -1) {
+        std::cerr << "[NvDsInferParseCustomYolo] Output tensor boyutu ("
+                  << (dims.numDims > 0 ? dims.d[0] : -1) << "x"
+                  << (dims.numDims > 1 ? dims.d[1] : -1)
+                  << ") beklenen herhangi bir tür ile "
+                  << "eşleşmedi (numClasses=" << numClasses << "). "
+                  << "num-detected-classes config'te labels.txt ile tutarlı mı kontrol et."
+                  << std::endl;
+        return false;
+    }
+
+    const int anchorAxis = (attrAxis == 0) ? 1 : 0;
+    const int numAnchors = (dims.numDims > 1) ? dims.d[anchorAxis] : 1;
+    const bool attrMajor = (attrAxis == 0);
+    std::cout<<numAttrs<<" "<<numAnchors<<std::endl;
+
+    auto valueAt = [&](int attrIdx, int anchorIdx) -> float {
+        return attrMajor ? rawOutput[attrIdx * numAnchors + anchorIdx] : rawOutput[anchorIdx * numAttrs + attrIdx];
+    };
+
+    const int classOffset = hasObjectness ? 5 : 4;
 
     std::vector<NvDsInferParseObjectInfo> rawDetections;
+    rawDetections.reserve(numAnchors / 8);
 
     for (int i = 0; i < numAnchors; ++i)
     {
-        // TODO: Bu indeksleme, senin postprocess.cu'da HWC/anchor sırasını
-        // düzelttiğin bug'la aynı sınıftan bir hata kaynağı olabilir —
-        // dikkatli test et. Aşağıdaki [attr][anchor] düzeni bir varsayımdır.
-        float cx = rawOutput[0 * numAnchors + i];
-        float cy = rawOutput[1 * numAnchors + i];
-        float w  = rawOutput[2 * numAnchors + i];
-        float h  = rawOutput[3 * numAnchors + i];
+        const float cx = valueAt(0, i);
+        const float cy = valueAt(1, i);
+        const float w  = valueAt(2, i);
+        const float h  = valueAt(3, i);
+
+        const float objectness = hasObjectness ? valueAt(4, i) : 1.0f;
 
         int bestClassId = -1;
         float bestClassConf = 0.0f;
-        for (int c = 0; c < NUM_CLASSES; ++c)
+        for (int c = 0; c < numClasses; ++c)
         {
-            float classConf = rawOutput[(4 + c) * numAnchors + i];
+            const float classConf = valueAt(classOffset + c, i);
             if (classConf > bestClassConf)
             {
                 bestClassConf = classConf;
@@ -135,24 +88,28 @@ extern "C" bool NvDsInferParseCustomYolo11(
             }
         }
 
-        if (bestClassId < 0 || bestClassConf < CONF_THRESHOLD)
-            continue;
+        if (bestClassId < 0) continue;
+
+        const float finalConf = objectness * bestClassConf;
+        const float threshold = detectionParams.perClassPreclusterThreshold.empty() ? 0.25f : detectionParams.perClassPreclusterThreshold[bestClassId];
+
+        if (finalConf < threshold) continue;
 
         NvDsInferParseObjectInfo obj;
         obj.left = cx - w / 2.0f;
         obj.top = cy - h / 2.0f;
         obj.width = w;
         obj.height = h;
-        obj.detectionConfidence = bestClassConf;
+        obj.detectionConfidence = finalConf;
         obj.classId = static_cast<unsigned int>(bestClassId);
+
         rawDetections.push_back(obj);
     }
 
-    applyNMS(rawDetections);
-    objectList = rawDetections;
+    objectList = std::move(rawDetections);
 
     return true;
 }
 
 
-CHECK_CUSTOM_PARSE_FUNC_PROTOTYPE(NvDsInferParseCustomYolo11);
+CHECK_CUSTOM_PARSE_FUNC_PROTOTYPE(NvDsInferParseCustomYolo);
