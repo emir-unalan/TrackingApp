@@ -1,4 +1,3 @@
-
 #include <gst/gst.h>
 #include <glib.h>
 #include <iostream>
@@ -28,7 +27,6 @@ static gboolean busCallback(GstBus *bus, GstMessage *msg, gpointer data) {
 static void padAddedCallback(GstElement *elm, GstPad *newPad, gpointer data) {
 
     //elm nin source padini çek
-    GstPadLinkReturn ret;
     GstCaps *newCap = gst_pad_get_current_caps(newPad);
     const gchar *capType = gst_structure_get_name(gst_caps_get_structure(newCap, 0));
 
@@ -82,11 +80,12 @@ int main(int argc, char *argv[]) {
     GstElement *decQ = gst_element_factory_make ("queue", "dec_q");
     GstElement *streammux = gst_element_factory_make("nvstreammux","stream-muxer");
     GstElement *pgie = gst_element_factory_make("nvinfer", "pgie");
+    GstElement *tracker = gst_element_factory_make("nvtracker", "tracker");
     GstElement *osd = gst_element_factory_make("nvdsosd","osd");
     GstElement *osdQ = gst_element_factory_make("queue","osd_q");
     GstElement *sink = gst_element_factory_make("nveglglessink","video-renderer");
 
-    if (!pipeline || !source || !decoder || !decQ || !streammux || !pgie || !osd || !osdQ || !sink) {
+    if (!pipeline || !source || !decoder || !decQ || !streammux || !pgie || !tracker || !osd || !osdQ || !sink) {
         std::cerr << "[Tracking App] Pipeline or elements could not be created."<< std::endl;
     }
 
@@ -99,13 +98,14 @@ int main(int argc, char *argv[]) {
     nullptr);
     g_object_set(G_OBJECT(pgie), "config_file_path","../configs/config_infer_primary_yolo11.txt",nullptr);
     g_object_set(G_OBJECT(sink), "sync", FALSE, "qos", FALSE, nullptr);
+    g_object_set(G_OBJECT(tracker), "tracker-width", 960, "tracker-height", 544, "ll-lib-file","/opt/nvidia/deepstream/deepstream/lib/libnvds_nvmultiobjecttracker.so", "ll-config-file", "/opt/nvidia/deepstream/deepstream/samples/configs/deepstream-app/config_tracker_NvDCF_perf.yml",nullptr);
 
 
     GstBus *bus = gst_element_get_bus(pipeline);
     gst_bus_add_watch(bus, busCallback, loop);
     gst_object_unref(bus);
 
-    gst_bin_add_many(GST_BIN(pipeline), source, decoder, decQ, streammux, pgie, osd, osdQ, sink, nullptr);
+    gst_bin_add_many(GST_BIN(pipeline), source, decoder, decQ, streammux, pgie, tracker, osd, osdQ, sink, nullptr);
 
     g_signal_connect(decoder, "pad-added", G_CALLBACK(padAddedCallback), decQ);
     if (!gst_element_link(source, decoder)) {
@@ -136,8 +136,8 @@ int main(int argc, char *argv[]) {
     gst_object_unref(decQSrc);
     gst_object_unref(muxSink);
 
-    if (!gst_element_link_many(streammux, pgie, osd, osdQ, sink, nullptr)) {
-        std::cerr<<"[Tracking App] Linkage error nvstreammux --> nvinfer --> nvosd --> queue --> nveglglessink."<<std::endl;
+    if (!gst_element_link_many(streammux, pgie, tracker, osd, osdQ, sink, nullptr)) {
+        std::cerr<<"[Tracking App] Linkage error nvstreammux --> nvinfer --> nvtracker --> nvosd --> queue --> nveglglessink."<<std::endl;
         gst_object_unref(pipeline);
         return -1;
     }

@@ -1,10 +1,10 @@
 
-CUDA_VER?=12.6
+CUDA_VER?=
 ifeq ($(CUDA_VER),)
   $(error "CUDA_VER is not set")
 endif
 
-DS_ROOT:=/opt/nvidia/deepstream/deepstream-7.1
+DS_ROOT:=/opt/nvidia/deepstream/deepstream-8.0
 CXX:=g++
 
 SRCS:= nvdsparsebbox_yolo11.cpp
