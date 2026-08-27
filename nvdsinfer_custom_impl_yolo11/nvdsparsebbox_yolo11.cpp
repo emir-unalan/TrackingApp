@@ -56,7 +56,7 @@ extern "C" bool NvDsInferParseCustomYolo(
     const int anchorAxis = (attrAxis == 0) ? 1 : 0;
     const int numAnchors = (dims.numDims > 1) ? dims.d[anchorAxis] : 1;
     const bool attrMajor = (attrAxis == 0);
-    std::cout<<numAttrs<<" "<<numAnchors<<std::endl;
+    //std::cout<<numAttrs<<" "<<numAnchors<<std::endl;
 
     auto valueAt = [&](int attrIdx, int anchorIdx) -> float {
         return attrMajor ? rawOutput[attrIdx * numAnchors + anchorIdx] : rawOutput[anchorIdx * numAttrs + attrIdx];

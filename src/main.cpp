@@ -1,6 +1,8 @@
 #include <gst/gst.h>
 #include <glib.h>
 #include <iostream>
+#include "gstnvdsmeta.h"
+#include "nvdsmeta.h"
 
 static gboolean busCallback(GstBus *bus, GstMessage *msg, gpointer data) {
     auto *loop = static_cast<GMainLoop *>(data);
@@ -63,6 +65,33 @@ static void padAddedCallback(GstElement *elm, GstPad *newPad, gpointer data) {
     gst_object_unref(sinkPad);
 }
 
+static GstPadProbeReturn getResultsProb(GstPad *pad, GstPadProbeInfo *info, gpointer u_data) {
+
+    GstBuffer *buf = static_cast<GstBuffer *>(info->data);
+    NvDsBatchMeta *batch_meta = gst_buffer_get_nvds_batch_meta(buf);
+    if (!batch_meta) return GST_PAD_PROBE_OK;
+
+    for (NvDsMetaList *frame=batch_meta->frame_meta_list; frame != nullptr; frame = frame->next) {
+        NvDsFrameMeta *frame_meta = static_cast<NvDsFrameMeta *>(frame->data);
+
+        std::cout<<"[Tracking App] Tracking Info for Frame:"<<std::endl;
+
+        for (NvDsMetaList *obj = frame_meta->obj_meta_list; obj != nullptr; obj = obj->next) {
+            NvDsObjectMeta *obj_meta = (NvDsObjectMeta *)(obj->data);
+
+            guint64 tracking_id = obj_meta->object_id;
+            gint class_idx = obj_meta->class_id;
+            gfloat conf = obj_meta->confidence;
+
+            std::cout << "Object ID: " << tracking_id
+                      << " | Label: " << obj_meta->obj_label
+                      << " | Confidence: " << conf << std::endl;
+        }
+    }
+
+    return GST_PAD_PROBE_OK;
+}
+
 int main(int argc, char *argv[]) {
     gst_init(&argc, &argv);
     if (argc < 2)
@@ -71,6 +100,14 @@ int main(int argc, char *argv[]) {
         return -1;
     }
     const std::string inputPath = argv[1];
+    GstElement *sink = nullptr;
+    std::cout<<argc<<std::endl;
+    if (argc >= 3 && (std::string(argv[2]) == "--fakesink" || std::string(argv[2]) == "-fs")) {
+        std::cout<<"[Tracking App] Mode: HEADLESS."<<std::endl;
+        sink = gst_element_factory_make("fakesink","video-renderer");
+    } else {
+        sink = gst_element_factory_make("nveglglessink", "video-renderer");
+    }
 
     GMainLoop *loop = g_main_loop_new(nullptr, FALSE);
     GstElement *pipeline = gst_pipeline_new ("deepstream-pipeline");
@@ -83,7 +120,7 @@ int main(int argc, char *argv[]) {
     GstElement *tracker = gst_element_factory_make("nvtracker", "tracker");
     GstElement *osd = gst_element_factory_make("nvdsosd","osd");
     GstElement *osdQ = gst_element_factory_make("queue","osd_q");
-    GstElement *sink = gst_element_factory_make("nveglglessink","video-renderer");
+
 
     if (!pipeline || !source || !decoder || !decQ || !streammux || !pgie || !tracker || !osd || !osdQ || !sink) {
         std::cerr << "[Tracking App] Pipeline or elements could not be created."<< std::endl;
@@ -141,6 +178,10 @@ int main(int argc, char *argv[]) {
         gst_object_unref(pipeline);
         return -1;
     }
+
+    GstPad *osdQSinkPad = gst_element_get_static_pad(osdQ, "sink");
+    gst_pad_add_probe(osdQSinkPad, GST_PAD_PROBE_TYPE_BUFFER, getResultsProb, nullptr, nullptr);
+    gst_object_unref(osdQSinkPad);
 
     gst_element_set_state(pipeline, GST_STATE_PLAYING);
     g_main_loop_run(loop);
