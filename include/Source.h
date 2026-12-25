@@ -25,7 +25,10 @@ private:
 public:
     Source(char type, const char* srcName);
     ~Source();
+    Source(const Source&) = delete;
+    Source& operator=(const Source&) = delete;
     operator GstElement*() const;
+    char type() const { return srcType; }
     template<typename... Args>
     void setConf(Args... args) {
         setImpl(args...);
