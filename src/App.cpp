@@ -8,20 +8,25 @@
 #include "gstnvdsmeta.h"
 #include "nvdsmeta.h"
 
+struct RunState {
+    GMainLoop *loop;
+    bool failed;
+};
+
 static gboolean busCallback(GstBus *bus, GstMessage *msg, gpointer data) {
-    auto *loop = static_cast<GMainLoop *>(data);
+    auto *state = static_cast<RunState *>(data);
     switch (GST_MESSAGE_TYPE(msg)) {
         case GST_MESSAGE_EOS:
             std::cout<<"[Tracking App] End-of-Stream (EOS) Reached."<<std::endl;
-            g_main_loop_quit(loop);
+            g_main_loop_quit(state->loop);
             break;
         case GST_MESSAGE_ERROR:
             GError *err;
             gst_message_parse_error(msg, &err, nullptr);
             g_printerr("[Tracking App] Error in %s : %s\n", GST_OBJECT_NAME(msg->src) ,err->message);
-            std::cerr<<"[Tracking App] "<<std::endl;
             g_clear_error(&err);
-            g_main_loop_quit(loop);
+            state->failed = true;
+            g_main_loop_quit(state->loop);
             break;
         default:
             break;
@@ -66,6 +71,24 @@ static void padAddedCallback(GstElement *elm, GstPad *newPad, gpointer data) {
         return;
     } else std::cout<<"[Tracking App] Pads linked each other successfully."<<std::endl;
 
+    gst_object_unref(sinkPad);
+}
+
+// rtspsrc creates its pads after connecting, so it is linked to the decoder here.
+static void rtspPadAddedCallback(GstElement *elm, GstPad *newPad, gpointer data) {
+    GstCaps *caps = gst_pad_get_current_caps(newPad);
+    if (!caps) caps = gst_pad_query_caps(newPad, nullptr);
+
+    const gchar *media = nullptr;
+    if (caps && !gst_caps_is_any(caps) && !gst_caps_is_empty(caps))
+        media = gst_structure_get_string(gst_caps_get_structure(caps, 0), "media");
+    const bool isVideo = g_strcmp0(media, "video") == 0;
+    if (caps) gst_caps_unref(caps);
+    if (!isVideo) return;
+
+    GstPad *sinkPad = gst_element_get_static_pad(static_cast<GstElement *>(data), "sink");
+    if (!gst_pad_is_linked(sinkPad) && gst_pad_link(newPad, sinkPad) != GST_PAD_LINK_OK)
+        std::cerr<<"[Tracking App] RTSP stream could not be linked to the decoder."<<std::endl;
     gst_object_unref(sinkPad);
 }
 
@@ -114,6 +137,9 @@ App::App() {
         return;
     }
 
+    // The tiler only joins the pipeline when there are several sources, so hold our own reference.
+    gst_object_ref_sink(tiler);
+
     g_object_set(G_OBJECT(streammux),
         "width", 1920,
         "height", 1080,
@@ -129,32 +155,66 @@ App::App() {
         nullptr);
 
     gst_bin_add_many (GST_BIN(pipeline), streammux, pgie, tracker, osd, osdQ, sink, nullptr);
+    ready = true;
 }
 
 bool App::addSource(Source& source) {
-    sourceCount++;
+    GstElement *src = source;
+    if (!ready || !src) return false;
 
-    gchar decName[16], decQName[16];
-    g_snprintf(decName, 15, "decoder_%u", sourceCount);
-    g_snprintf(decQName, 15, "decque_%u", sourceCount);
+    const int id = sourceCount + 1;
+    gchar decName[32], decQName[32];
+    g_snprintf(decName, sizeof(decName), "decoder_%d", id);
+    g_snprintf(decQName, sizeof(decQName), "decque_%d", id);
 
-    GstElement* decoder = gst_element_factory_make("decodebin",decName);
+    // The CSI camera already delivers raw NVMM frames, so it needs no decoder.
+    const bool needsDecoder = source.type() != 'c';
+    GstElement* decoder = needsDecoder ? gst_element_factory_make("decodebin",decName) : nullptr;
     GstElement* decQ = gst_element_factory_make("queue",decQName);
 
-    gst_bin_add(GST_BIN(pipeline), source);
-    gst_bin_add_many (GST_BIN(pipeline), decoder, decQ, nullptr);
-    g_signal_connect(decoder, "pad-added", G_CALLBACK(padAddedCallback), decQ);
-    if (!gst_element_link(source, decoder)) {
-        std::cerr<<"[Tracking App] Linkage error source --> decoder."<<std::endl;
-        gst_object_unref(pipeline);
+    if (!decQ || (needsDecoder && !decoder)) {
+        std::cerr<<"[Tracking App] Decoder elements could not be created."<<std::endl;
+        if (decoder) gst_object_unref(decoder);
+        if (decQ) gst_object_unref(decQ);
         return false;
     }
+
+    // Fails if an element with the same name is already in the pipeline.
+    if (!gst_bin_add(GST_BIN(pipeline), src)) {
+        std::cerr<<"[Tracking App] Source could not be added, is its name unique?"<<std::endl;
+        if (decoder) gst_object_unref(decoder);
+        gst_object_unref(decQ);
+        return false;
+    }
+    gst_bin_add(GST_BIN(pipeline), decQ);
+    if (decoder) {
+        gst_bin_add(GST_BIN(pipeline), decoder);
+        g_signal_connect(decoder, "pad-added", G_CALLBACK(padAddedCallback), decQ);
+    }
+
+    bool linked = true;
+    if (source.type() == 'r')
+        g_signal_connect(src, "pad-added", G_CALLBACK(rtspPadAddedCallback), decoder);
+    else
+        linked = gst_element_link(src, decoder ? decoder : decQ);
+
+    if (!linked) {
+        std::cerr<<"[Tracking App] Source could not be linked."<<std::endl;
+        gst_bin_remove(GST_BIN(pipeline), src);
+        gst_bin_remove(GST_BIN(pipeline), decQ);
+        if (decoder) gst_bin_remove(GST_BIN(pipeline), decoder);
+        return false;
+    }
+
+    if (source.type() != 'f') g_object_set(G_OBJECT(streammux), "live-source", TRUE, nullptr);
     sources.push_back(decQ);
+    sourceCount = id;
 
     return true;
 }
 
 void App::setTiler(int width, int height, int row, int col) {
+    if (!ready) return;
     if (sourceCount > row*col) {
         std::cerr<<"[Tracking App] ERROR: The source count is too large for this row and column options."<<std::endl;
         return;
@@ -164,12 +224,15 @@ void App::setTiler(int width, int height, int row, int col) {
 }
 
 
-void App::run() {
+bool App::run() {
+    if (!ready || sources.empty()) {
+        std::cerr<<"[Tracking App] ERROR: Nothing to run, the pipeline has no usable source."<<std::endl;
+        return false;
+    }
+
     // If sourceCount greater than 1, we have to add tiler to pipeline.
-    // Else, we will unref tiler for best memory usage.
 
     if (sourceCount>1) gst_bin_add(GST_BIN(pipeline), tiler);
-    else gst_object_unref(tiler);
 
     g_object_set(G_OBJECT(streammux),"batch-size", sourceCount, nullptr);
 
@@ -181,16 +244,16 @@ void App::run() {
         GstPad *muxSink = gst_element_request_pad_simple(streammux, pad_name);
         if (!muxSink || !decQSrc) {
             std::cerr<<"[Tracking App] Pads not found for Decoder Queue or Streammux."<<std::endl;
-            gst_object_unref(muxSink);
-            gst_object_unref(decQSrc);
-            return;
+            if (muxSink) gst_object_unref(muxSink);
+            if (decQSrc) gst_object_unref(decQSrc);
+            return false;
         }
 
         if (gst_pad_link(decQSrc, muxSink) != GST_PAD_LINK_OK) {
             std::cerr<<"[Tracking App] decoderQueue --> streammux linkage failed."<<std::endl;
             gst_object_unref(decQSrc);
             gst_object_unref(muxSink);
-            return;
+            return false;
         }
 
         gst_object_unref(muxSink);
@@ -201,13 +264,13 @@ void App::run() {
     if (sourceCount>1) {
         if (!gst_element_link_many(streammux, pgie, tracker, tiler, osd, osdQ, sink, nullptr)) {
             std::cerr<<"[Tracking App] Linkage error nvstreammux --> nvinfer --> nvtracker --> nvmultistreamtiler --> nvosd --> queue --> nveglglessink."<<std::endl;
-            return;
+            return false;
         }
     }
     else {
         if (!gst_element_link_many(streammux, pgie, tracker, osd, osdQ, sink, nullptr)) {
             std::cerr<<"[Tracking App] Linkage error nvstreammux --> nvinfer --> nvtracker --> nvmultistreamtiler --> nvosd --> queue --> nveglglessink."<<std::endl;
-            return;
+            return false;
         }
     }
 
@@ -216,15 +279,24 @@ void App::run() {
     gst_object_unref(osdQSinkPad);
 
     GstBus *bus = gst_element_get_bus(pipeline);
-    gst_bus_add_watch(bus, busCallback, loop);
-    gst_object_unref(bus);
+    RunState state{loop, false};
+    gst_bus_add_watch(bus, busCallback, &state);
 
+    // If the start fails, the reason arrives as an error message on the bus.
     gst_element_set_state(pipeline, GST_STATE_PLAYING);
     g_main_loop_run(loop);
+
+    // The watch points at the local state, so it must not outlive this function.
+    gst_bus_remove_watch(bus);
+    gst_object_unref(bus);
+    return !state.failed;
 }
 
 App::~App() {
-    gst_element_set_state(pipeline, GST_STATE_NULL);
-    gst_object_unref(pipeline);
+    if (pipeline) {
+        gst_element_set_state(pipeline, GST_STATE_NULL);
+        gst_object_unref(pipeline);
+    }
+    if (ready) gst_object_unref(tiler);
     g_main_loop_unref(loop);
 }

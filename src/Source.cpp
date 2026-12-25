@@ -30,6 +30,9 @@ Source::Source(char type, const char* srcName) : srcType(type) {
         return;
     }
 
+    // Keep our own reference; the pipeline takes a separate one in gst_bin_add.
+    gst_object_ref_sink(src_elm);
+
     std::cout<<"Source element created."<<std::endl;
 }
 
@@ -40,5 +43,5 @@ Source::operator GstElement*() const {
 
 Source::~Source() {
     std::cout << "Destroyed" << std::endl;
-    gst_object_unref(src_elm);
+    if (src_elm) gst_object_unref(src_elm);
 }

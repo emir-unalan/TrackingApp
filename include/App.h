@@ -10,6 +10,7 @@
 
 class App {
 private:
+    bool ready = false;
     int sourceCount;
     std::vector<GstElement*> sources;
     GMainLoop *loop;
@@ -24,7 +25,9 @@ private:
 public:
     App();
     ~App();
-    void run();
+    App(const App&) = delete;
+    App& operator=(const App&) = delete;
+    bool run();
     void setTiler(int width, int height, int row, int col);
     bool addSource(Source& source);
 };
