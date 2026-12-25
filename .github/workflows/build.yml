@@ -1,0 +1,46 @@
+name: Build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # Jetson ile aynı mimari (ARM64) ve aynı DeepStream sürümü.
+    # GPU olmadığı için yalnızca derleme yapılır, uygulama çalıştırılmaz.
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 30
+    container:
+      image: nvcr.io/nvidia/deepstream:7.1-samples-multiarch
+      options: --user root --entrypoint ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Derleme araçları
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential cmake pkg-config \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+
+      - name: Ortam bilgisi
+        run: |
+          ls /opt/nvidia/deepstream /opt/nvidia/deepstream/deepstream/sources/includes
+          ls -d /usr/local/cuda* /usr/local/cuda*/include/cuda.h || true
+          find / -name "libcudart*" -not -path "/proc/*" 2>/dev/null || true
+
+      - name: YOLO11 parser
+        run: make -B -C nvdsinfer_custom_impl_yolo11 CUDA_VER=12.6
+
+      - name: Uygulama
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j"$(nproc)"
