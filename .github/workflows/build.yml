@@ -23,7 +23,16 @@ jobs:
       image: nvcr.io/nvidia/deepstream:7.1-samples-multiarch
       options: --user root --entrypoint ""
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+
+      # DeepStream imajında TensorRT başlıkları yok, parser için gerekli (NvInfer.h).
+      - name: TensorRT başlıkları
+        uses: actions/checkout@v5
+        with:
+          repository: NVIDIA/TensorRT
+          ref: v10.3.0
+          path: .tensorrt
+          sparse-checkout: include
 
       - name: Derleme araçları
         run: |
@@ -31,14 +40,8 @@ jobs:
           apt-get install -y --no-install-recommends build-essential cmake pkg-config \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
 
-      - name: Ortam bilgisi
-        run: |
-          ls /opt/nvidia/deepstream /opt/nvidia/deepstream/deepstream/sources/includes
-          ls -d /usr/local/cuda* /usr/local/cuda*/include/cuda.h || true
-          find / -name "libcudart*" -not -path "/proc/*" 2>/dev/null || true
-
       - name: YOLO11 parser
-        run: make -B -C nvdsinfer_custom_impl_yolo11 CUDA_VER=12.6
+        run: CPATH="$GITHUB_WORKSPACE/.tensorrt/include" make -B -C nvdsinfer_custom_impl_yolo11 CUDA_VER=12.6
 
       - name: Uygulama
         run: |
