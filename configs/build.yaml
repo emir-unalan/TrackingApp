@@ -1,0 +1,17 @@
+# Model build ayarları. Kullanım: python3 tools/build_model.py
+# Model Colab'da eğitilip ONNX olarak alınır; çıkarım ayarları burada, cihazda belirlenir.
+# Sınıf sayısı, etiketler ve giriş boyutu ONNX dosyasından okunur.
+
+# --- Basit ---
+model: models/yolo11m.onnx   # proje köküne göre yol
+name: auto                   # çıktı klasörü: models/<name>/ (auto: dosya adı)
+confidence: 0.45             # tespit eşiği
+
+# --- Gelişmiş --- (auto: sistem seçer)
+advanced:
+  precision: auto            # fp16 | fp32 (auto: fp16)
+  batch: auto                # auto: 1. Büyük değer dinamik batch'li ONNX ister.
+  interval: 0                # iki çıkarım arasında atlanan batch sayısı
+  nms_iou: 0.45
+  topk: 300                  # kare başına en fazla tespit
+  labels: auto               # ONNX'te isim yoksa etiket dosyasının yolu
