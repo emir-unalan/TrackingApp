@@ -1,0 +1,72 @@
+name: Build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # Jetson ile aynı mimari (ARM64) ve aynı DeepStream sürümü.
+    # GPU olmadığı için yalnızca derleme yapılır, uygulama çalıştırılmaz.
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 30
+    container:
+      image: nvcr.io/nvidia/deepstream:7.1-samples-multiarch
+      options: --user root --entrypoint ""
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Derleme araçları
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential cmake pkg-config \
+            ca-certificates curl xz-utils \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+
+      # DeepStream imajında TensorRT ve CUDA başlıkları yok, parser için gerekli.
+      # Sürümler Jetson'daki ile aynı: TensorRT 10.3, CUDA 12.6.
+      - name: TensorRT başlıkları
+        uses: actions/checkout@v5
+        with:
+          repository: NVIDIA/TensorRT
+          ref: v10.3.0
+          path: .deps/tensorrt
+          sparse-checkout: include
+
+      - name: CUDA ve ONNX parser başlıkları
+        working-directory: .deps
+        run: |
+          cuda=https://developer.download.nvidia.com/compute/cuda/redist
+          curl -fsSL --retry 3 -o cudart.tar.xz "$cuda/cuda_cudart/linux-aarch64/cuda_cudart-linux-aarch64-12.6.68-archive.tar.xz"
+          curl -fsSL --retry 3 -o nvcc.tar.xz "$cuda/cuda_nvcc/linux-aarch64/cuda_nvcc-linux-aarch64-12.6.68-archive.tar.xz"
+          # NvOnnxParser.h, TensorRT v10.3.0'ın parsers/onnx alt modülünden
+          mkdir -p cuda onnx
+          curl -fsSL --retry 3 -o onnx/NvOnnxParser.h \
+            https://raw.githubusercontent.com/onnx/onnx-tensorrt/62bdde2a04fcd53c2409cb895ee18db445b7e755/NvOnnxParser.h
+          sha256sum -c <<'EOF'
+          bcd9b19f291e17d82dc7ffe1d2888a92f5d986cf3ca7305bf8b144edc7a58034  cudart.tar.xz
+          33301f54597975af80d358dedd692994646520035f64cd76805c954a8f61a8b4  nvcc.tar.xz
+          EOF
+          tar xf cudart.tar.xz -C cuda --strip-components=1
+          tar xf nvcc.tar.xz -C cuda --strip-components=1 --wildcards '*/include/crt/*'
+
+      - name: YOLO11 parser
+        run: |
+          deps="$GITHUB_WORKSPACE/.deps"
+          export CPLUS_INCLUDE_PATH="$deps/tensorrt/include:$deps/cuda/include:$deps/onnx"
+          export LIBRARY_PATH="$deps/cuda/lib"
+          make -B -C nvdsinfer_custom_impl_yolo11 CUDA_VER=12.6
+
+      - name: Uygulama
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j"$(nproc)"
