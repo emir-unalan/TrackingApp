@@ -1,6 +1,6 @@
 # TrackingApp
 
-Real-time multi-object detection and tracking on NVIDIA Jetson, written in C++17 on GStreamer + DeepStream. It grew out of JetsonApp (hand-written CUDA/TensorRT inference); the goal here is a flexible, optimized tracking pipeline that can take different models and sources.
+Real-time multi-object detection and tracking on NVIDIA Jetson, written in C++17 on GStreamer + DeepStream. It grew out of JetsonApp (hand-written CUDA/TensorRT inference); the goal here is a flexible, optimized tracking pipeline that can take different models and sources: models are trained in Colab on different datasets, then built on the target device, where all inference settings are chosen.
 
 README.md (Turkish) explains the GStreamer/DeepStream concepts behind the design.
 
@@ -29,6 +29,21 @@ Files needed at runtime that are not in git:
 - `video.mkv` in the repo root: the input hardcoded in `src/main.cpp`
 
 Don't commit models, engines or videos.
+
+## Building a model package
+
+```bash
+python3 tools/build_model.py                      # uses configs/build.yaml
+python3 tools/build_model.py -m best.onnx -n uav  # another model, output in models/uav/
+python3 tools/build_model.py --dry-run            # validate and print, write nothing
+```
+
+- Input is a YOLO detection ONNX exported without NMS. Class names and input size come from its metadata.
+- `configs/build.yaml` has basic options at the top and advanced ones under `advanced:`.
+- The package in `models/<name>/` holds the ONNX copy, TensorRT engine, labels, `config_infer.txt` and `build.json`. It is git-ignored.
+- The engine is rebuilt only when the ONNX, input size, batch, precision, device or TensorRT version changes. Builds take minutes.
+- Needs the Python `onnx` and `yaml` packages and the compiled YOLO parser.
+- The app does not read these packages yet; it still uses `configs/config_infer_primary_yolo11.txt`.
 
 ## Architecture
 
