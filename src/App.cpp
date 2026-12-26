@@ -3,8 +3,11 @@
 //
 
 #include "App.h"
+#include <cmath>
 #include <iostream>
 #include <vector>
+#include <csignal>
+#include <glib-unix.h>
 #include "gstnvdsmeta.h"
 #include "nvdsmeta.h"
 
@@ -33,6 +36,12 @@ static gboolean busCallback(GstBus *bus, GstMessage *msg, gpointer data) {
     }
 
     return TRUE;
+}
+
+static gboolean stopCallback(gpointer data) {
+    std::cout<<"[Tracking App] Stopping..."<<std::endl;
+    g_main_loop_quit(static_cast<GMainLoop *>(data));
+    return G_SOURCE_CONTINUE;
 }
 
 static void padAddedCallback(GstElement *elm, GstPad *newPad, gpointer data) {
@@ -101,7 +110,7 @@ static GstPadProbeReturn getResultsProb(GstPad *pad, GstPadProbeInfo *info, gpoi
     for (NvDsMetaList *frame=batch_meta->frame_meta_list; frame != nullptr; frame = frame->next) {
         NvDsFrameMeta *frame_meta = static_cast<NvDsFrameMeta *>(frame->data);
 
-        std::cout<<"[Tracking App] Tracking Info for Frame:"<<std::endl;
+        std::cout<<"[Tracking App] Source "<<frame_meta->source_id<<" | Frame "<<frame_meta->frame_num<<std::endl;
 
         for (NvDsMetaList *obj = frame_meta->obj_meta_list; obj != nullptr; obj = obj->next) {
             NvDsObjectMeta *obj_meta = (NvDsObjectMeta *)(obj->data);
@@ -119,7 +128,7 @@ static GstPadProbeReturn getResultsProb(GstPad *pad, GstPadProbeInfo *info, gpoi
     return GST_PAD_PROBE_OK;
 }
 
-App::App() {
+App::App(const std::string& inferConfig, bool display) : display(display) {
     sourceCount = 0;
     loop = g_main_loop_new(nullptr, FALSE);
     pipeline = gst_pipeline_new ("deepstream-pipeline");
@@ -130,7 +139,7 @@ App::App() {
     tiler = gst_element_factory_make("nvmultistreamtiler", "tiler");
     osd = gst_element_factory_make("nvdsosd","osd");
     osdQ = gst_element_factory_make("queue","osd_q");
-    sink = gst_element_factory_make("nveglglessink","sink");
+    sink = gst_element_factory_make(display ? "nveglglessink" : "fakesink","sink");
 
     if (!pipeline || !streammux || !pgie || !tracker || !tiler || !osd || !osdQ || !sink) {
         std::cerr<<"[Tracking App] ERROR: Some elements could not be created."<<std::endl;
@@ -145,7 +154,7 @@ App::App() {
         "height", 1080,
         "batched-push-timeout", 40000,
         nullptr);
-    g_object_set(G_OBJECT(pgie), "config_file_path","../configs/config_infer_primary_yolo11.txt",nullptr);
+    g_object_set(G_OBJECT(pgie), "config-file-path",inferConfig.c_str(),nullptr);
     g_object_set(G_OBJECT(sink), "sync", FALSE, "qos", FALSE, nullptr);
     g_object_set(G_OBJECT(tracker),
         "tracker-width", 960,
@@ -213,26 +222,20 @@ bool App::addSource(Source& source) {
     return true;
 }
 
-void App::setTiler(int width, int height, int row, int col) {
-    if (!ready) return;
-    if (sourceCount > row*col) {
-        std::cerr<<"[Tracking App] ERROR: The source count is too large for this row and column options."<<std::endl;
-        return;
-    }
-    g_object_set(G_OBJECT(tiler),"width", width, "height", height, "rows", row, "columns", col, nullptr);
-
-}
-
-
 bool App::run() {
     if (!ready || sources.empty()) {
         std::cerr<<"[Tracking App] ERROR: Nothing to run, the pipeline has no usable source."<<std::endl;
         return false;
     }
 
-    // If sourceCount greater than 1, we have to add tiler to pipeline.
-
-    if (sourceCount>1) gst_bin_add(GST_BIN(pipeline), tiler);
+    // The tiler is only needed to show several sources in one window.
+    const bool useTiler = display && sourceCount > 1;
+    if (useTiler) {
+        const int columns = static_cast<int>(std::ceil(std::sqrt(sourceCount)));
+        const int rows = (sourceCount + columns - 1) / columns;
+        g_object_set(G_OBJECT(tiler), "width", 1920, "height", 1080, "rows", rows, "columns", columns, nullptr);
+        gst_bin_add(GST_BIN(pipeline), tiler);
+    }
 
     g_object_set(G_OBJECT(streammux),"batch-size", sourceCount, nullptr);
 
@@ -261,22 +264,19 @@ bool App::run() {
         cnt++;
     }
 
-    if (sourceCount>1) {
-        if (!gst_element_link_many(streammux, pgie, tracker, tiler, osd, osdQ, sink, nullptr)) {
-            std::cerr<<"[Tracking App] Linkage error nvstreammux --> nvinfer --> nvtracker --> nvmultistreamtiler --> nvosd --> queue --> nveglglessink."<<std::endl;
-            return false;
-        }
-    }
-    else {
-        if (!gst_element_link_many(streammux, pgie, tracker, osd, osdQ, sink, nullptr)) {
-            std::cerr<<"[Tracking App] Linkage error nvstreammux --> nvinfer --> nvtracker --> nvmultistreamtiler --> nvosd --> queue --> nveglglessink."<<std::endl;
-            return false;
-        }
+    bool linked = gst_element_link_many(streammux, pgie, tracker, nullptr);
+    if (useTiler) linked = linked && gst_element_link_many(tracker, tiler, osd, nullptr);
+    else linked = linked && gst_element_link(tracker, osd);
+    linked = linked && gst_element_link_many(osd, osdQ, sink, nullptr);
+    if (!linked) {
+        std::cerr<<"[Tracking App] Pipeline elements could not be linked."<<std::endl;
+        return false;
     }
 
-    GstPad *osdQSinkPad = gst_element_get_static_pad(osdQ, "sink");
-    gst_pad_add_probe(osdQSinkPad, GST_PAD_PROBE_TYPE_BUFFER, getResultsProb, nullptr, nullptr);
-    gst_object_unref(osdQSinkPad);
+    // Read results before the tiler, while every source still has its own frame metadata.
+    GstPad *trackerSrc = gst_element_get_static_pad(tracker, "src");
+    gst_pad_add_probe(trackerSrc, GST_PAD_PROBE_TYPE_BUFFER, getResultsProb, nullptr, nullptr);
+    gst_object_unref(trackerSrc);
 
     GstBus *bus = gst_element_get_bus(pipeline);
     RunState state{loop, false};
@@ -284,7 +284,11 @@ bool App::run() {
 
     // If the start fails, the reason arrives as an error message on the bus.
     gst_element_set_state(pipeline, GST_STATE_PLAYING);
+    const guint sigInt = g_unix_signal_add(SIGINT, stopCallback, loop);
+    const guint sigTerm = g_unix_signal_add(SIGTERM, stopCallback, loop);
     g_main_loop_run(loop);
+    g_source_remove(sigInt);
+    g_source_remove(sigTerm);
 
     // The watch points at the local state, so it must not outlive this function.
     gst_bus_remove_watch(bus);
