@@ -23,6 +23,7 @@ python3 tools/build_model.py -m models/yolo11s.onnx  # model package, once per m
 ```
 
 - `--model` takes a package name in `models/` or a folder path. Sources (`--file`, `--rtsp`, `--camera`) can be repeated and mixed.
+- `--output file.csv` writes every tracked object per frame; boxes are in the source video's own resolution.
 - Without `--no-display` the app needs a display (`nveglglessink`). Ctrl+C stops it cleanly.
 - Exit codes: 0 finished, 1 pipeline error, 2 wrong arguments or missing package.
 - There are no automated tests.
@@ -42,6 +43,16 @@ python3 tools/build_model.py --dry-run            # validate and print, write no
 - The package in `models/<name>/` holds the ONNX copy, TensorRT engine, labels, `config_infer.txt` and `build.json`. It is git-ignored.
 - The engine is rebuilt only when the ONNX, input size, batch, precision, device or TensorRT version changes. Builds take minutes.
 - Needs the Python `onnx` and `yaml` packages and the compiled YOLO parser.
+
+## Measuring accuracy
+
+```bash
+python3 tools/evaluate.py yolo11s yolo11m -d ~/datasets/MOT17   # --label car for another class
+```
+
+- Runs the app on labelled sequences in MOT format (`seqinfo.ini`, `gt/gt.txt`, `img1/`) and prints recall, precision, MOTA, IDF1 and ID switches. Results match TrackEval exactly on MOT17.
+- Ground truth class 1 is the target; classes 2, 7, 8 and 12 are ignored, as in MOT17.
+- Needs `numpy`, `scipy` and `ffmpeg`. Datasets stay out of git; MOT17 is CC BY-NC-SA 3.0.
 
 ## Architecture
 
