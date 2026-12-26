@@ -1,6 +1,21 @@
 # TrackingApp
 Bu projeyi oluşturmamdaki amaç, JetsonApp projesi üzerinde hazırlamış olduğum CUDA kernelleri DeepStream için optimize edip kullanmayı denemek. Ayrıca Deepstream ile farklı modelleri daha rahat kullanmanın önünü açacak bir uygulama geliştirerek farklı projeler için esnek bir uygulama hazırlayarak optimize bir obje takibi pipeline'ı kurmak için kolları sıvadım. Bu dosyada özellikle projenin çalışma mantığından bahsederek sistemi daha anlaşılır kılmayı amaçladım.
 
+## Kullanım
+
+```bash
+make -C nvdsinfer_custom_impl_yolo11 CUDA_VER=12.6
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j4
+
+# Colab'da eğitilen modeli bu cihaz için derle (model başına bir kez)
+python3 tools/build_model.py -m models/yolo11s.onnx
+
+# Kaynaklar tekrarlanabilir ve karıştırılabilir
+./build/deepstreamApp --model yolo11s --file a.mp4 --rtsp rtsp://...
+```
+
+Tüm seçenekler için: `./build/deepstreamApp --help`
+
 ## Çalışma Mantığı
 
 ### 1. GStreamer
