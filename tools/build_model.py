@@ -19,7 +19,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 PARSER_LIB = ROOT / "nvdsinfer_custom_impl_yolo11/libnvdsinfer_custom_impl_yolo11.so"
 NETWORK_MODE = {"fp32": 0, "fp16": 2}
-DEFAULTS = {"model": None, "name": "auto", "confidence": 0.45}
+DEFAULTS = {"model": None, "name": "auto", "confidence": 0.25}
 ADVANCED = {"precision": "auto", "batch": "auto", "interval": 0,
             "nms_iou": 0.45, "topk": 300, "labels": "auto"}
 
