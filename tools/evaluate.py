@@ -142,6 +142,39 @@ def run_app(model, video, output, log):
     return sum(" | Frame " in line for line in log.open(errors="replace"))
 
 
+def find_sequences(dataset):
+    sequences = sorted(p.parent for p in dataset.glob("*/seqinfo.ini"))
+    if not sequences:
+        sys.exit(f"HATA: {dataset} içinde MOT dizisi yok.")
+    return sequences
+
+
+def read_info(seq):
+    ini = configparser.ConfigParser()
+    ini.optionxform = str
+    ini.read(seq / "seqinfo.ini")
+    return ini["Sequence"]
+
+
+def evaluate(model, sequences, label, on_sequence=None):
+    """Modeli bütün dizilerde çalıştırır, toplam özeti döndürür."""
+    total = defaultdict(int)
+    with tempfile.TemporaryDirectory() as tmp:
+        out, log = Path(tmp) / "out.csv", Path(tmp) / "app.log"
+        for seq in sequences:
+            info = read_info(seq)
+            expected = int(info["seqLength"])
+            frames = run_app(model, sequence_video(seq, info), out, log)
+            if frames != expected:
+                sys.exit(f"HATA: {seq.name}: {expected} kareden {frames} tanesi işlendi.")
+            counts = score(read_ground_truth(seq / "gt/gt.txt"), read_results(out, label), expected)
+            for k, v in counts.items():
+                total[k] += v
+            if on_sequence:
+                on_sequence(seq.name, summary(counts))
+    return summary(total)
+
+
 def main():
     ap = argparse.ArgumentParser(description="Model paketlerinin tespit ve takip doğruluğunu ölçer.")
     ap.add_argument("models", nargs="+", help="model paketi adları veya klasörleri")
@@ -150,30 +183,13 @@ def main():
     args = ap.parse_args()
     if not APP.is_file():
         sys.exit("HATA: önce uygulamayı derleyin: cmake --build build")
-    sequences = sorted(p.parent for p in args.dataset.glob("*/seqinfo.ini"))
-    if not sequences:
-        sys.exit(f"HATA: {args.dataset} içinde MOT dizisi yok.")
+    sequences = find_sequences(args.dataset)
 
     line = "{:<14}{:<18}{:>9}{:>9}{:>8}{:>8}{:>13}"
     print(line.format("Model", "Video", "Bulunan", "Doğru", "MOTA", "IDF1", "Kimlik değ."))
-    with tempfile.TemporaryDirectory() as tmp:
-        for model in args.models:
-            total = defaultdict(int)
-            for seq in sequences:
-                ini = configparser.ConfigParser()
-                ini.optionxform = str
-                ini.read(seq / "seqinfo.ini")
-                info = ini["Sequence"]
-                expected = int(info["seqLength"])
-                out = Path(tmp) / "out.csv"
-                frames = run_app(model, sequence_video(seq, info), out, Path(tmp) / "app.log")
-                if frames != expected:
-                    sys.exit(f"HATA: {seq.name}: {expected} kareden {frames} tanesi işlendi.")
-                counts = score(read_ground_truth(seq / "gt/gt.txt"), read_results(out, args.label), expected)
-                for k, v in counts.items():
-                    total[k] += v
-                show(line, model, seq.name, summary(counts))
-            show(line, model, "TOPLAM", summary(total))
+    for model in args.models:
+        total = evaluate(model, sequences, args.label, lambda name, s: show(line, model, name, s))
+        show(line, model, "TOPLAM", total)
 
 
 def show(line, model, name, s):

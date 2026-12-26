@@ -54,6 +54,17 @@ python3 tools/evaluate.py yolo11s yolo11m -d ~/datasets/MOT17   # --label car fo
 - Ground truth class 1 is the target; classes 2, 7, 8 and 12 are ignored, as in MOT17.
 - Needs `numpy`, `scipy` and `ffmpeg`. Datasets stay out of git; MOT17 is CC BY-NC-SA 3.0.
 
+## Choosing settings for a target
+
+```bash
+python3 tools/recommend.py yolo11s yolo11m --streams 4 --fps 30 --dataset ~/datasets/MOT17
+python3 tools/recommend.py yolo11s --streams 4 --fps 30 --video a.mp4   # speed only
+```
+
+- Measures each package with `interval` 0, 1 and 2 on this device and recommends the one with the best IDF1 among those that reach the target with 5% headroom. Packages are not modified.
+- Speed is measured headless with file sources, so window drawing and live-stream decoding are not included.
+- Keep the GPU free while it runs.
+
 ## Architecture
 
 ```
@@ -89,7 +100,8 @@ From the README:
 - UDP sources need `caps` set (e.g. `application/x-rtp, ...`); `Source` does not do this yet.
 - RTSP has only been tested with a local H.264 test server. If the stream drops, the app exits with code 1 instead of reconnecting.
 - The CSI camera source has not been tested.
-- Inference runs at batch size 1 while the mux batches all streams. Four 1080p streams run at roughly 15 fps each (headless test).
+- YOLO11s (80 classes) reaches about 23-27 fps per stream on four 1080p streams with `interval=0` and 35-44 with `interval=1`; YOLO11m about 15 with `interval=0`. Batch 4 gained only about 2%.
+- `interval=2` measured slower than `interval=1` for YOLO11s on four streams; the cause is not known.
 
 ## Conventions
 
