@@ -5,7 +5,7 @@
 # --- Basit ---
 model: models/yolo11m.onnx   # proje köküne göre yol
 name: auto                   # çıktı klasörü: models/<name>/ (auto: dosya adı)
-confidence: 0.45             # tespit eşiği
+confidence: 0.25             # tespit eşiği
 
 # --- Gelişmiş --- (auto: sistem seçer)
 advanced:
