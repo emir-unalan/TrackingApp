@@ -4,6 +4,7 @@
 
 #ifndef DEEPSTREAMJETSONAPP_APP_H
 #define DEEPSTREAMJETSONAPP_APP_H
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -13,6 +14,7 @@ class App {
 private:
     bool ready = false;
     bool display;
+    std::ofstream output;
     int sourceCount;
     std::vector<GstElement*> sources;
     GMainLoop *loop;
@@ -30,6 +32,7 @@ public:
     App(const App&) = delete;
     App& operator=(const App&) = delete;
     bool run();
+    bool setOutput(const std::string& path);
     bool addSource(Source& source);
 };
 
