@@ -47,3 +47,9 @@ Görmüş olduğunuz resimde Deepstream'ın çalışma mantığı kabaca gözük
 - [ ] ROS2 Entegrasyonu
 - [ ] Quantization seçenekleri
 - [ ] Sensör verileri desteği
+
+## Lisans
+
+Copyright (C) 2026 emir-unalan
+
+Bu proje [GNU AGPL-3.0](LICENSE) ile lisanslanmıştır. NVIDIA DeepStream, TensorRT ve kullanılan modeller kendi lisanslarına tabidir.
