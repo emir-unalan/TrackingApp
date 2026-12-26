@@ -11,16 +11,18 @@ namespace fs = std::filesystem;
 
 struct Options {
     std::string model;
+    std::string output;
     bool display = true;
     std::vector<std::pair<char, std::string>> sources;
 };
 
 static void printUsage(std::ostream &out) {
-    out << "Usage: deepstreamApp --model <name|folder> <sources> [--no-display]\n\n"
+    out << "Usage: deepstreamApp --model <name|folder> <sources> [--output <file.csv>] [--no-display]\n\n"
            "  --model <name|folder>  package built by tools/build_model.py (name: models/<name>)\n"
            "  --file <path>          video file\n"
            "  --rtsp <url>           RTSP stream\n"
            "  --camera <id>          CSI camera sensor id\n"
+           "  --output <file.csv>    write tracked objects of every frame to a CSV file\n"
            "  --no-display           run without a window\n\n"
            "Sources can be repeated and mixed." << std::endl;
 }
@@ -32,7 +34,7 @@ static bool parseOptions(int argc, char *argv[], Options &opts) {
             opts.display = false;
             continue;
         }
-        if (arg != "--model" && arg != "--file" && arg != "--rtsp" && arg != "--camera") {
+        if (arg != "--model" && arg != "--output" && arg != "--file" && arg != "--rtsp" && arg != "--camera") {
             std::cerr << "[Tracking App] Unknown option: " << arg << std::endl;
             return false;
         }
@@ -42,6 +44,7 @@ static bool parseOptions(int argc, char *argv[], Options &opts) {
         }
         const std::string value = argv[i];
         if (arg == "--model") opts.model = value;
+        else if (arg == "--output") opts.output = value;
         else if (arg == "--file") {
             if (!fs::is_regular_file(value)) {
                 std::cerr << "[Tracking App] Video not found: " << value << std::endl;
@@ -96,6 +99,10 @@ int main(int argc, char *argv[]) {
     }
 
     App myApp(config.string(), opts.display);
+    if (!opts.output.empty() && !myApp.setOutput(opts.output)) {
+        std::cerr << "[Tracking App] Output file could not be written: " << opts.output << std::endl;
+        return 2;
+    }
     std::vector<std::unique_ptr<Source>> sources;
     for (const auto &[type, value] : opts.sources) {
         const std::string name = "source_" + std::to_string(sources.size());

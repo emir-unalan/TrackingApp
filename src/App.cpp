@@ -101,11 +101,25 @@ static void rtspPadAddedCallback(GstElement *elm, GstPad *newPad, gpointer data)
     gst_object_unref(sinkPad);
 }
 
+constexpr int MUX_WIDTH = 1920;
+constexpr int MUX_HEIGHT = 1080;
+
+// Boxes are in muxer resolution, so they are scaled back to the size of the source video.
+static void writeObject(std::ofstream &out, const NvDsFrameMeta *frame, const NvDsObjectMeta *obj) {
+    const float sx = frame->source_frame_width ? frame->source_frame_width / static_cast<float>(MUX_WIDTH) : 1.0f;
+    const float sy = frame->source_frame_height ? frame->source_frame_height / static_cast<float>(MUX_HEIGHT) : 1.0f;
+    const NvOSD_RectParams &box = obj->rect_params;
+    out << frame->source_id << ',' << frame->frame_num << ',' << obj->object_id << ','
+        << box.left * sx << ',' << box.top * sy << ',' << box.width * sx << ',' << box.height * sy << ','
+        << obj->confidence << ',' << obj->obj_label << '\n';
+}
+
 static GstPadProbeReturn getResultsProb(GstPad *pad, GstPadProbeInfo *info, gpointer u_data) {
 
     GstBuffer *buf = static_cast<GstBuffer *>(info->data);
     NvDsBatchMeta *batch_meta = gst_buffer_get_nvds_batch_meta(buf);
     if (!batch_meta) return GST_PAD_PROBE_OK;
+    auto *output = static_cast<std::ofstream *>(u_data);
 
     for (NvDsMetaList *frame=batch_meta->frame_meta_list; frame != nullptr; frame = frame->next) {
         NvDsFrameMeta *frame_meta = static_cast<NvDsFrameMeta *>(frame->data);
@@ -122,6 +136,7 @@ static GstPadProbeReturn getResultsProb(GstPad *pad, GstPadProbeInfo *info, gpoi
             std::cout << "Object ID: " << tracking_id
                       << " | Label: " << obj_meta->obj_label
                       << " | Confidence: " << conf << std::endl;
+            if (output->is_open()) writeObject(*output, frame_meta, obj_meta);
         }
     }
 
@@ -150,8 +165,8 @@ App::App(const std::string& inferConfig, bool display) : display(display) {
     gst_object_ref_sink(tiler);
 
     g_object_set(G_OBJECT(streammux),
-        "width", 1920,
-        "height", 1080,
+        "width", MUX_WIDTH,
+        "height", MUX_HEIGHT,
         "batched-push-timeout", 40000,
         nullptr);
     g_object_set(G_OBJECT(pgie), "config-file-path",inferConfig.c_str(),nullptr);
@@ -222,6 +237,12 @@ bool App::addSource(Source& source) {
     return true;
 }
 
+bool App::setOutput(const std::string& path) {
+    output.open(path);
+    output << "source,frame,id,left,top,width,height,confidence,label\n";
+    return output.good();
+}
+
 bool App::run() {
     if (!ready || sources.empty()) {
         std::cerr<<"[Tracking App] ERROR: Nothing to run, the pipeline has no usable source."<<std::endl;
@@ -275,7 +296,7 @@ bool App::run() {
 
     // Read results before the tiler, while every source still has its own frame metadata.
     GstPad *trackerSrc = gst_element_get_static_pad(tracker, "src");
-    gst_pad_add_probe(trackerSrc, GST_PAD_PROBE_TYPE_BUFFER, getResultsProb, nullptr, nullptr);
+    gst_pad_add_probe(trackerSrc, GST_PAD_PROBE_TYPE_BUFFER, getResultsProb, &output, nullptr);
     gst_object_unref(trackerSrc);
 
     GstBus *bus = gst_element_get_bus(pipeline);
