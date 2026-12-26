@@ -4,6 +4,7 @@
 
 #ifndef DEEPSTREAMJETSONAPP_APP_H
 #define DEEPSTREAMJETSONAPP_APP_H
+#include <string>
 #include <vector>
 
 #include "Source.h"
@@ -11,6 +12,7 @@
 class App {
 private:
     bool ready = false;
+    bool display;
     int sourceCount;
     std::vector<GstElement*> sources;
     GMainLoop *loop;
@@ -23,12 +25,11 @@ private:
     GstElement* osdQ;
     GstElement* sink;
 public:
-    App();
+    App(const std::string& inferConfig, bool display);
     ~App();
     App(const App&) = delete;
     App& operator=(const App&) = delete;
     bool run();
-    void setTiler(int width, int height, int row, int col);
     bool addSource(Source& source);
 };
 
